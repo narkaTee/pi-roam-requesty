@@ -285,11 +285,11 @@ test("chat discovery makes a fresh authenticated request each time", async () =>
 		const auth = new Headers(options?.headers).get("authorization");
 		assert.ok(auth);
 		calls.push(auth);
-		return response([row("p/" + calls.length)]);
+		return response([row(`p/${calls.length}`)]);
 	};
 	for (const [i, key] of ["first", "second", "first"].entries()) {
 		const models = await fetchChatModels({ apiKey: key, fetch });
-		assert.equal(models[0]?.id, "p/" + (i + 1));
+		assert.equal(models[0]?.id, `p/${i + 1}`);
 	}
 	assert.deepEqual(calls, ["Bearer first", "Bearer second", "Bearer first"]);
 });

@@ -37,6 +37,7 @@ function validRoutingId(id: unknown, allowSpaces = false): id is string {
 		typeof id === "string" &&
 		id.length > 0 &&
 		id === id.trim() &&
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: routing IDs must reject ASCII control characters.
 		!/[\x00-\x1f\x7f]/.test(id) &&
 		!/\s/.test(allowSpaces ? id.replaceAll(" ", "") : id)
 	);

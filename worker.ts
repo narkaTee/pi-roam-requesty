@@ -23,7 +23,10 @@ const factories: Record<string, () => ProviderStreams> = {
 	"mistral-conversations": mistralConversationsApi,
 };
 
-function chatOptions<O extends { cacheRetention?: "none" | "short" | "long"; maxTokens?: number }>(model: { id: string; api: Api; maxTokens: number }, options: O | undefined) {
+function chatOptions<O extends { cacheRetention?: "none" | "short" | "long"; maxTokens?: number }>(
+	model: { id: string; api: Api; maxTokens: number },
+	options: O | undefined,
+) {
 	// Enforce the same cap on cached definitions and explicit caller limits.
 	const requested = options?.maxTokens ?? model.maxTokens;
 	const capped = chatOutputLimit(model.id, requested);
