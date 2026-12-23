@@ -105,8 +105,9 @@ export default defineFacet((host, self) => {
   thingServer(host, Requesty, {
     policy: { restrict: {} },
     making: async ({ thing, input, by }, ctx) => {
-      const saved = await saveSignInCredential({ person: person(by), attempt: input.attempt, flow, thing, binding: "unbound" }, value => ({ value: credential(value), metadata: null }), ctx);
+      // Open the store and finish vault cleanup before writing a candidate credential.
       const store = await ctx.get(Store, {});
+      const saved = await saveSignInCredential({ person: person(by), attempt: input.attempt, flow, thing, binding: "unbound" }, value => ({ value: credential(value), metadata: null }), ctx);
       await store.select({ provider: thing as ProviderId, token: saved.token }, ctx);
     },
     deleted: async (thing, ctx) => { await (await ctx.get(Store, {})).remove({ provider: thing as ProviderId }, ctx); },

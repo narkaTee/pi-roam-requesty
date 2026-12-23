@@ -3,7 +3,8 @@ import { mkdtemp, cp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { ids, pluginFacet, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { projectModels } from "../catalog.js";
@@ -20,13 +21,21 @@ before(async () => {
 });
 after(async () => { await rm(root, { recursive: true, force: true }); });
 
+const unusedSecret = () => { throw new Error("unexpected vault call"); };
+const storeTestVault = { name: "test.vault", facet: defineFacet(host => {
+  host.serve(Secrets, () => ({
+    put: unusedSecret, get: unusedSecret, replace: unusedSecret, remove: unusedSecret, keepOnly: unusedSecret,
+    seal: unusedSecret, unseal: unusedSecret, stageRecoveryKey: unusedSecret, unstageRecoveryKey: unusedSecret,
+  }));
+}) };
+
 test("server and worker facets build with Pi's production builder", async () => {
   assert.ok((await pluginFacet(root, "server", context)).facet);
   assert.ok((await pluginFacet(root, "worker", context)).facet);
 });
 
 test("store persists catalog routing fields and refuses stale sign-in refresh", async () => {
-  const tested = await testPlugin(root, { kind: "server" }, context);
+  const tested = await testPlugin(root, { kind: "server", stubs: [storeTestVault] }, context);
   try {
     const store = await tested.host.get(Store, {}, context);
     const provider = ids.thing("requesty-test", Requesty);
@@ -52,7 +61,7 @@ test("migrates v1 and v2 accounts without losing sign-in, existing catalogs, or 
 });
 
 test("keeps dual-use chat, image, and classifier definitions distinct and hides legacy decision-only chat rows", async () => {
-  const tested = await testPlugin(root, { kind: "server" }, context);
+  const tested = await testPlugin(root, { kind: "server", stubs: [storeTestVault] }, context);
   try {
     const store = await tested.host.get(Store, {}, context);
     const provider = ids.thing("requesty-typed", Requesty);
@@ -101,17 +110,16 @@ test("worker contributes request code for the Requesty kind", async () => {
 
 // These two stand-ins exercise the kind's adoption and vault calls without claiming
 // to test Pi's real encrypted vault implementation.
-test("make adopts sign-in, preserves partial catalogs, and switches an active refresh to the new credential", { timeout: 5000 }, async () => {
-  const { defineFacet, constant } = await import("@earendil-works/pi-roam/v1");
+test("sign-in replacement switches active refreshes and reload keeps only the selected key", { timeout: 5000 }, async () => {
+  const { constant } = await import("@earendil-works/pi-roam/v1");
   const { thingInterface } = await import("@earendil-works/pi-roam/v1/server");
   const { ModelProvider } = await import("@earendil-works/pi-roam/v1/providers");
   const { CredentialSignIns } = await import("@earendil-works/pi-roam/v1/server/auth");
-  const { Secrets } = await import("@earendil-works/pi-roam/v1/server/secrets");
   const { flowOf } = await import("@earendil-works/pi-roam/v1/auth");
   const { kindServer } = await import("@earendil-works/pi-roam/v1/testing");
   const { requestyPlugin } = await import("../plugin.ts");
   const server = (await import("../server.ts")).default;
-  const values = new Map<string, Uint8Array>();
+  const values = new Map<string, { thing: string; value: Uint8Array }>();
   let serial = 0;
   const stubs = defineFacet(host => {
     thingInterface(host, ModelProvider, { restrict: true });
@@ -122,11 +130,16 @@ test("make adopts sign-in, preserves partial catalogs, and switches an active re
       cancel: async () => null, hold: async () => { throw new Error("not used"); },
     }));
     host.serve(Secrets, () => ({
-      put: async ({ value }) => { const token = String(++serial); values.set(token, Uint8Array.from(value)); return token; },
-      get: async ({ token }) => { const value = values.get(token); if (!value) throw new Error("missing secret"); return Uint8Array.from(value); },
-      replace: async ({ token, value }) => { values.set(token, Uint8Array.from(value)); return null; },
-      remove: async ({ token }) => { values.delete(token); return null; },
-      keepOnly: async () => null,
+      put: async ({ thing, value }) => { const token = String(++serial); values.set(token, { thing, value: Uint8Array.from(value) }); return token; },
+      get: async ({ thing, token }) => { const entry = values.get(token); if (entry?.thing !== thing) throw new Error("missing secret"); return Uint8Array.from(entry.value); },
+      replace: async ({ thing, token, value }) => { values.set(token, { thing, value: Uint8Array.from(value) }); return null; },
+      remove: async ({ thing, token }) => { if (values.get(token)?.thing === thing) values.delete(token); return null; },
+      keepOnly: async ({ thing, tokens }) => {
+        for (const [token, entry] of values) {
+          if (entry.thing === thing && !tokens?.includes(token)) values.delete(token);
+        }
+        return null;
+      },
       seal: async () => { throw new Error("not used"); }, unseal: async () => { throw new Error("not used"); },
       stageRecoveryKey: async () => null, unstageRecoveryKey: async () => null,
     }));
@@ -176,12 +189,19 @@ test("make adopts sign-in, preserves partial catalogs, and switches an active re
       assert.equal(oldSignal.aborted, true);
       for (const type of ["chat", "decision", "image"]) assert.ok(seen.has(`Bearer key-two /v1/models/${type}`));
     });
+    // Simulate a vault write whose sign-in was interrupted before it selected the candidate.
+    const [selected] = values.keys();
+    assert.ok(selected);
+    values.set("unselected", { thing, value: new Uint8Array() });
+    values.set("unrelated", { thing: ids.thing("another-provider", Requesty), value: new Uint8Array() });
+    await k.reload();
     const session = ids.session("requesty-agent");
     await k.role(k.pi, thing, { kind: "agent", session }, "viewer");
     await k.holding({ kind: "worker", session }, k.pi, thing, async (ref, ctx) => {
       const auth = await ref.authorize!({}, ctx);
       assert.equal(auth.auth.headers?.Authorization, "Bearer key-two");
       assert.equal(auth.auth.baseUrl, undefined);
+      assert.deepEqual([...values.keys()], [selected, "unrelated"]);
     });
   } finally {
     await k?.close();

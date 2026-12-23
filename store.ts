@@ -1,5 +1,6 @@
 import { arr, bool, keyed, method, nul, obj, oneOf, opt, str, num, type Static, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { PromptCache, DEFAULT_PROMPT_CACHE, ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { requestyPlugin } from "./plugin.ts";
 
 /** Only the opaque vault token is stored here, never the key. */
@@ -33,6 +34,15 @@ export const Store = requestyPlugin.local("store", {
 export function serveStore(host: FacetHost<PiRoamPrincipal>) {
   host.serve(Store, (_params, self) => {
     const accounts = self.document(Accounts);
+    const secrets = self.get(Secrets, {});
+    self.open(async ctx => {
+      // An interrupted sign-in may have committed. Keep only the token the store actually selected.
+      for await (const key of accounts.keys(ctx)) {
+        const account = await accounts.get(key, ctx);
+        if (!account) continue;
+        await secrets.keepOnly({ thing: key as ProviderId, ...(account.token ? { tokens: [account.token] } : {}) }, ctx);
+      }
+    }, () => {});
     return {
       accounts,
       select: async ({ provider, token }, ctx) => {
