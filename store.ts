@@ -13,7 +13,7 @@ import {
 	type Static,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import { DEFAULT_PROMPT_CACHE, PromptCache, ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { DEFAULT_PROMPT_CACHE, PromptCache, PromptCacheChange, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { requestyPlugin } from "./plugin.ts";
 
@@ -76,7 +76,7 @@ export const Accounts = requestyPlugin.document("accounts", {
 	checkpointWhen: () => true,
 });
 export const Store = requestyPlugin.local("store", {
-	version: 3,
+	version: 4,
 	params: {},
 	members: {
 		accounts: keyed(Account),
@@ -92,7 +92,7 @@ export const Store = requestyPlugin.local("store", {
 			}),
 			nul(),
 		),
-		cache: method(obj({ provider: ProviderId, promptCache: PromptCache }), PromptCache),
+		cache: method(obj({ provider: ProviderId, change: PromptCacheChange }), PromptCache),
 		remove: method(obj({ provider: ProviderId }), nul()),
 	},
 });
@@ -156,15 +156,20 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>) {
 				);
 				return null;
 			},
-			cache: async ({ provider, promptCache }, ctx) => {
+			cache: async ({ provider, change }, ctx) => {
+				let committed!: PromptCache;
 				await accounts.change(
 					provider,
 					(draft) => {
-						draft.promptCache = promptCache;
+						committed = {
+							retention: change.retention ?? draft.promptCache.retention,
+							warm: change.warm ?? draft.promptCache.warm,
+						};
+						draft.promptCache = committed;
 					},
 					ctx,
 				);
-				return promptCache;
+				return committed;
 			},
 			remove: async ({ provider }, ctx) => {
 				await accounts.retire(provider, ctx);

@@ -333,6 +333,15 @@ test(
 			);
 			assert.equal(values.size, 1);
 			await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+				const updates = await Promise.all([
+					ref.setPromptCache!({ retention: "long" }, ctx),
+					ref.setPromptCache!({ warm: false }, ctx),
+				]);
+				const expected = { retention: "long", warm: false };
+				assert.ok(
+					updates.some(({ retention, warm }) => retention === expected.retention && warm === expected.warm),
+				);
+				assert.deepEqual(await ref.setPromptCache!({}, ctx), expected);
 				await ref.refreshModels!({}, ctx);
 				for (const type of ["chat", "decision", "image"]) assert.ok(seen.has(`Bearer key-one /v1/models/${type}`));
 				imageUnavailable = true;

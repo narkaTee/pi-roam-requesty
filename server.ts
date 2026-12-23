@@ -9,12 +9,7 @@ import {
 	type PersonId,
 } from "@earendil-works/pi-roam/v1";
 import { flowOf } from "@earendil-works/pi-roam/v1/auth";
-import {
-	DEFAULT_PROMPT_CACHE,
-	type ModelInfo,
-	type ModelsRefreshedAt,
-	ProviderId,
-} from "@earendil-works/pi-roam/v1/providers";
+import { type ModelInfo, type ModelsRefreshedAt, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import { CredentialFlows, saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
 import {
@@ -259,13 +254,7 @@ export default defineFacet((host, self) => {
 					return null;
 				},
 				refreshModels: (_args, ctx) => offered.refresh({}, ctx),
-				setPromptCache: async (change, ctx) => {
-					const account = await store.accounts.get(provider, ctx);
-					return store.cache(
-						{ provider, promptCache: { ...(account?.promptCache ?? DEFAULT_PROMPT_CACHE), ...change } },
-						ctx,
-					);
-				},
+				setPromptCache: (change, ctx) => store.cache({ provider, change }, ctx),
 			};
 		},
 	});
