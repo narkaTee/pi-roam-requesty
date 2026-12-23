@@ -21,7 +21,7 @@ Discovery uses the account’s key to request `GET /v1/models/chat`, `GET /v1/mo
 
 As in the [reference extension](https://github.com/narkaTee/agent-magic/tree/main/pi-extensions/requesty-provider), the default wire API is `anthropic-messages` at `https://router.eu.requesty.ai`. IDs starting with `mistral/`, `nebius/`, `bedrock/kimi-`, or `bedrock/minimax-` use `openai-completions` at `https://router.eu.requesty.ai/v1`. The reference's incompatible Azure and Nebius IDs are excluded. Model IDs otherwise retain their routing prefixes and suffixes.
 
-The standalone discovery module also has an in-memory cache and optional base URL argument, but these are not exposed as provider settings; they do not provide an endpoint override in the Pi Roam UI. The provider uses its own persisted timestamp and list for 24-hour freshness. Managed-model discovery is not enabled by default.
+Discovery fetches the three account catalogs directly. The provider uses the persisted lists and timestamps for freshness and does not query the managed-model endpoint.
 
 ## Decision models
 

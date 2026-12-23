@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-r
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { ids, pluginFacet, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { projectModels } from "../catalog.js";
+import { projectChatModels } from "../catalog.ts";
 import { Requesty } from "../contract.ts";
 import { Accounts, Store } from "../store.ts";
 import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
@@ -17,7 +17,7 @@ import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 let root: string;
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "requesty-plugin-test-"));
-  for (const file of ["package.json", "plugin.json", "plugin.ts", "contract.ts", "catalog.js", "store.ts", "refresh.ts", "server.ts", "worker.ts", "decision.ts", "image.ts", "web.tsx", "README.md"]) await cp(new URL(`../${file}`, import.meta.url), join(root, file));
+  for (const file of ["package.json", "plugin.json", "plugin.ts", "contract.ts", "catalog.ts", "store.ts", "refresh.ts", "server.ts", "worker.ts", "decision.ts", "image.ts", "web.tsx", "README.md"]) await cp(new URL(`../${file}`, import.meta.url), join(root, file));
 });
 after(async () => { await rm(root, { recursive: true, force: true }); });
 
@@ -40,7 +40,7 @@ test("store persists catalog routing fields and refuses stale sign-in refresh", 
     const store = await tested.host.get(Store, {}, context);
     const provider = ids.thing("requesty-test", Requesty);
     await store.select({ provider, token: "first" }, context);
-    const models = projectModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
+    const models = projectChatModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
     await store.catalog({ provider, token: "first", models, refreshedAt: 123 }, context);
     const account = await store.accounts.get(provider, context);
     assert.equal(account?.models[0]?.api, "openai-completions");
@@ -54,7 +54,7 @@ test("store persists catalog routing fields and refuses stale sign-in refresh", 
 });
 
 test("migrates v1 and v2 accounts without losing sign-in, existing catalogs, or preferences", () => {
-  const old = { token: "opaque-token", models: projectModels([{ id: "anthropic/example" }]), refreshedAt: 100, promptCache: { retention: "short" as const, warm: false } };
+  const old = { token: "opaque-token", models: projectChatModels([{ id: "anthropic/example" }]), refreshedAt: 100, promptCache: { retention: "short" as const, warm: false } };
   assert.deepEqual(Accounts.migrate(old, 1, context), { ...old, decisions: [], decisionsRefreshedAt: 0, images: [], imagesRefreshedAt: 0 });
   const v2 = { ...old, decisions: [{ id: "azure/example", name: "Decision", input: ["text"], cost: { input: 1 }, contextWindow: 128000 }], decisionsRefreshedAt: 200 };
   assert.deepEqual(Accounts.migrate(v2, 2, context), { ...v2, images: [], imagesRefreshedAt: 0 });
@@ -65,7 +65,7 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
   try {
     const store = await tested.host.get(Store, {}, context);
     const provider = ids.thing("requesty-typed", Requesty);
-    const models = projectModels([{ id: "azure/gpt-example" }]);
+    const models = projectChatModels([{ id: "azure/gpt-example" }]);
     const row = { name: "Decision example", input: ["text" as const], cost: { input: 0.42 }, contextWindow: 128000 };
     await store.select({ provider, token: "test-token" }, context);
     await store.catalog({ provider, token: "test-token", models: [...models, { ...models[0]!, id: "azure/decision-1@francecentral" }, { ...models[0]!, id: "vertex/gemini-2.5-flash-image@europe-west1" }], refreshedAt: 100 }, context);

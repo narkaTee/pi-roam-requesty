@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { chatOutputLimit } from "./catalog.js";
+import { chatOutputLimit } from "./catalog.ts";
 import { Requesty } from "./contract.ts";
 import { classifyRequesty } from "./decision.ts";
 import { generateRequestyImage } from "./image.ts";

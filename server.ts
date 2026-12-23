@@ -6,7 +6,7 @@ import { ModelDefinitions, ModelRows, modelRows, modelInfo, modelDefinition, typ
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DEFAULT_PROMPT_CACHE, ProviderId, type ModelInfo, type ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
-import { isDecisionOnlyId, isBlockedGeminiChatId, chatOutputLimit, DEFAULT_BASE_URL, type CatalogModel, type DecisionCatalogModel, type ImageCatalogModel } from "./catalog.js";
+import { isDecisionOnlyId, isBlockedGeminiChatId, chatOutputLimit, DEFAULT_BASE_URL, type CatalogModel, type DecisionCatalogModel, type ImageCatalogModel } from "./catalog.ts";
 import { Requesty, messages } from "./contract.ts";
 import { Store, serveStore } from "./store.ts";
 import { requestyPlugin } from "./plugin.ts";

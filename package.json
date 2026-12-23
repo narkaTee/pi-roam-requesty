@@ -16,7 +16,7 @@
     "typescript": "7.1.1-rc"
   },
   "scripts": {
-    "test": "node --test test/*.test.js && node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.ts",
+    "test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.ts",
     "check:plugin": "pi-roam plugin check .",
     "typecheck": "tsc -p ."
   },

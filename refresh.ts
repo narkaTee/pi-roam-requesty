@@ -1,10 +1,11 @@
 import { awaitWithContext, BACKGROUND_CONTEXT, invalid, reportError, withAbortSignal, type Context } from "@earendil-works/pi-roam/v1";
 import { CheckSchedule } from "@earendil-works/pi-roam/v1/server/providers";
 import {
-  CACHE_TTL_MS, createCatalog, createDecisionCatalog, createImageCatalog,
+  fetchChatModels, fetchDecisionModels, fetchImageModels,
   type CatalogModel, type DecisionCatalogModel, type ImageCatalogModel,
-} from "./catalog.js";
+} from "./catalog.ts";
 
+const REFRESH_TTL_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
 
 type Catalogs = {
@@ -20,16 +21,16 @@ type Source = {
   save: (token: string, catalogs: Catalogs, ctx: Context) => Promise<void>;
 };
 
-function modelsOf<T>(result: PromiseSettledResult<{ models: T[]; warning?: string }>): T[] | undefined {
-  return result.status === "fulfilled" && !result.value.warning ? result.value.models : undefined;
+function modelsOf<T>(result: PromiseSettledResult<T[]>): T[] | undefined {
+  return result.status === "fulfilled" ? result.value : undefined;
 }
 
 export async function fetchCatalogs(apiKey: string, signal?: AbortSignal): Promise<Catalogs> {
   const options = signal ? { apiKey, signal } : { apiKey };
   const [chat, decision, image] = await Promise.allSettled([
-    createCatalog(options).get({ force: true }),
-    createDecisionCatalog(options).get({ force: true }),
-    createImageCatalog(options).get({ force: true }),
+    fetchChatModels(options),
+    fetchDecisionModels(options),
+    fetchImageModels(options),
   ]);
   const models = modelsOf(chat);
   const decisions = modelsOf(decision);
@@ -74,7 +75,7 @@ export class CatalogRefresh {
       return;
     }
     const at = Math.min(account.refreshedAt, account.decisionsRefreshedAt, account.imagesRefreshedAt);
-    this.#schedule.dueAt(at ? at + CACHE_TTL_MS : 0);
+    this.#schedule.dueAt(at ? at + REFRESH_TTL_MS : 0);
   }
 
   async run(ctx: Context): Promise<void> {
