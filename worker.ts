@@ -2,26 +2,20 @@ import { type Api, defineFacet, type Provider } from "@earendil-works/pi-roam/v1
 import {
 	anthropicMessagesApi,
 	type ClassifierModel,
-	googleGenerativeAIApi,
-	mistralConversationsApi,
 	openAICompletionsApi,
-	openAIResponsesApi,
 	type ProviderStreams,
 } from "@earendil-works/pi-roam/v1/worker";
 import { thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { chatOutputLimit } from "./catalog.ts";
 import { Requesty } from "./contract.ts";
 import { classifyRequesty } from "./decision.ts";
 import { generateRequestyImage } from "./image.ts";
+import { chatOutputLimit } from "./routing.ts";
 
-const factories: Record<string, () => ProviderStreams> = {
-	"openai-completions": openAICompletionsApi,
-	"openai-responses": openAIResponsesApi,
-	"anthropic-messages": anthropicMessagesApi,
-	"google-generative-ai": googleGenerativeAIApi,
-	"mistral-conversations": mistralConversationsApi,
-};
+const factories = new Map<Api, () => ProviderStreams>([
+	["openai-completions", openAICompletionsApi],
+	["anthropic-messages", anthropicMessagesApi],
+]);
 
 function chatOptions<O extends { cacheRetention?: "none" | "short" | "long"; maxTokens?: number }>(
 	model: { id: string; api: Api; maxTokens: number },
@@ -45,7 +39,7 @@ function chatOptions<O extends { cacheRetention?: "none" | "short" | "long"; max
 export function requestyProvider(): Provider {
 	const streams = new Map<Api, ProviderStreams>();
 	function streamFor(api: Api): ProviderStreams {
-		const factory = factories[api];
+		const factory = factories.get(api);
 		if (!factory) throw new Error(`Requesty does not support model API ${api}`);
 		let stream = streams.get(api);
 		if (!stream) {
@@ -58,13 +52,7 @@ export function requestyProvider(): Provider {
 		id: "requesty",
 		name: "Requesty",
 		auth: { apiKey: { name: "API key", resolve: async () => undefined } },
-		chatApis: [
-			"openai-completions",
-			"openai-responses",
-			"anthropic-messages",
-			"google-generative-ai",
-			"mistral-conversations",
-		],
+		chatApis: [...factories.keys()],
 		classifierApis: ["pi-decision"],
 		imageApis: ["pi-image"],
 		getModels: () => [],

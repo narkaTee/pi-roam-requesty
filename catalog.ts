@@ -1,7 +1,10 @@
+import { chatOutputLimit, isChatModelId, REQUESTY_V1, validRoutingId } from "./routing.ts";
+
 export type CatalogModel = {
 	id: string;
 	name: string;
 	reasoning: boolean;
+	/** Legacy persisted fields. Discovery no longer writes them. */
 	api?: "openai-completions";
 	baseUrl?: string;
 	input: ("text" | "image")[];
@@ -23,7 +26,6 @@ export type ImageCatalogModel = {
 	cost: { input: number; output: number; imageOutput?: number };
 };
 
-export const DEFAULT_BASE_URL = "https://router.eu.requesty.ai/v1";
 const DEFAULT_CONTEXT_WINDOW = 128000;
 const DEFAULT_MAX_TOKENS = 4096;
 
@@ -31,33 +33,6 @@ function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validRoutingId(id: unknown, allowSpaces = false): id is string {
-	// Never strip the prefix or @region suffix. Requesty also uses literal spaces in some image IDs.
-	return (
-		typeof id === "string" &&
-		id.length > 0 &&
-		id === id.trim() &&
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: routing IDs must reject ASCII control characters.
-		!/[\x00-\x1f\x7f]/.test(id) &&
-		!/\s/.test(allowSpaces ? id.replaceAll(" ", "") : id)
-	);
-}
-function compatibleId(id: unknown): id is string {
-	return (
-		validRoutingId(id) &&
-		!/^azure\/(?:gpt-5\.5|gpt-5\.6-(?:luna|sol|terra))@/.test(id) &&
-		id !== "nebius/glm-5.2" &&
-		id !== "nebius/google/gemma-3-27b-it"
-	);
-}
-export function isDecisionOnlyId(id: string) {
-	// /models labels some classifier routes as chat. Don't blacklist the whole
-	// decision catalog: some routes can also be used for ordinary chat.
-	return (
-		/^azure\/decision-1(?:@.+)?$/.test(id) ||
-		["melious/clef", "melious/clef-flash", "sference/clef", "sference/mammoth-1"].includes(id)
-	);
-}
 // Chat rows are kept as listed by /models/chat unless the row explicitly says text chat is unsupported.
 function explicitlyNoText(row: Record<string, unknown>) {
 	return (
@@ -75,23 +50,6 @@ function numberPrice(value: unknown) {
 function positiveInteger(value: unknown, fallback: number) {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
-export function isBlockedGeminiChatId(id: string) {
-	// These six Vertex EU chat routes advertised a 65,535-token cap. Capping at 32,768
-	// cleared that error, but Pi Roam agent requests still got HTTP 400: "This tool is not
-	// supported for this model." The upstream error did not identify a tool, and the harness
-	// supplies some tools even with an empty allowlist. Hide only the tested chat routes for
-	// now; do not filter the separate image catalog or assume tool-free chat is unsupported.
-	if (/^vertex\/gemini-2\.5-flash-image@europe-(?:central2|north1|southwest1|west1|west4|west8)$/.test(id))
-		return true;
-	// Gemini 3.1 Flash Image EU returned "invalid argument" in chat but generated a PNG
-	// through /v1/images/generations. Keep it in Image tools only.
-	return id === "vertex/gemini-3.1-flash-image@eu";
-}
-export function chatOutputLimit(id: string, maxTokens: number) {
-	// Requesty advertises 262,144 output tokens, but Lyceum rejects max_tokens above 131,072.
-	// A live chat request passed at the reduced limit. This does not change the context window.
-	return id === "lyceum/kimi-k3.1-pro" ? Math.min(maxTokens, 131072) : maxTokens;
-}
 function modelMetadata(row: Record<string, unknown>, id: string): Omit<DecisionCatalogModel, "cost"> {
 	return {
 		id,
@@ -108,9 +66,7 @@ export function projectChatModels(rows: unknown[]): CatalogModel[] {
 		if (!record(row)) continue;
 		const { id } = row;
 		if (
-			!compatibleId(id) ||
-			isDecisionOnlyId(id) ||
-			isBlockedGeminiChatId(id) ||
+			!isChatModelId(id) ||
 			explicitlyNoText(row) ||
 			(typeof row.api === "string" &&
 				["embedding", "image", "transcription", "speech", "video", "decision"].includes(row.api)) ||
@@ -129,9 +85,6 @@ export function projectChatModels(rows: unknown[]): CatalogModel[] {
 		models.push({
 			...modelMetadata(row, id),
 			reasoning,
-			...(/^(?:mistral\/|bedrock\/kimi-|bedrock\/minimax-|nebius\/)/.test(id)
-				? { api: "openai-completions", baseUrl: DEFAULT_BASE_URL }
-				: {}),
 			cost: {
 				input: price("input_price"),
 				output: price("output_price"),
@@ -215,7 +168,7 @@ async function fetchRows(kind: "chat" | "decision" | "image", options: Discovery
 	try {
 		const rows = await Promise.race([
 			(async () => {
-				const response = await fetchImpl(`${DEFAULT_BASE_URL}/models/${kind}`, {
+				const response = await fetchImpl(`${REQUESTY_V1}/models/${kind}`, {
 					headers: { Authorization: `Bearer ${apiKey}` },
 					signal: requestSignal,
 					redirect: "error",

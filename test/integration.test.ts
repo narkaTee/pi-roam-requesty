@@ -23,6 +23,7 @@ before(async () => {
 		"plugin.ts",
 		"contract.ts",
 		"catalog.ts",
+		"routing.ts",
 		"store.ts",
 		"refresh.ts",
 		"server.ts",
@@ -69,7 +70,9 @@ test("store persists catalog routing fields and refuses stale sign-in refresh", 
 		const store = await tested.host.get(Store, {}, context);
 		const provider = ids.thing("requesty-test", Requesty);
 		await store.select({ provider, token: "first" }, context);
-		const models = projectChatModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
+		const [model] = projectChatModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
+		assert.ok(model);
+		const models = [{ ...model, api: "openai-completions" as const, baseUrl: "https://router.eu.requesty.ai/v1" }];
 		await store.catalog({ provider, token: "first", models, refreshedAt: 123 }, context);
 		const account = await store.accounts.get(provider, context);
 		assert.equal(account?.models[0]?.api, "openai-completions");
@@ -113,7 +116,7 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
 	try {
 		const store = await tested.host.get(Store, {}, context);
 		const provider = ids.thing("requesty-typed", Requesty);
-		const models = projectChatModels([{ id: "azure/gpt-example" }]);
+		const models = projectChatModels([{ id: "azure/gpt-example" }, { id: "mistral/example@eu" }]);
 		const row = { name: "Decision example", input: ["text" as const], cost: { input: 0.42 }, contextWindow: 128000 };
 		await store.select({ provider, token: "test-token" }, context);
 		await store.catalog(
@@ -122,6 +125,13 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
 				token: "test-token",
 				models: [
 					...models,
+					{
+						...models[0]!,
+						id: "legacy/example",
+						api: "openai-completions",
+						baseUrl: "https://example.invalid/v1",
+					},
+					{ ...models[0]!, id: "azure/gpt-5.5@eu" },
 					{ ...models[0]!, id: "azure/decision-1@francecentral" },
 					{ ...models[0]!, id: "vertex/gemini-2.5-flash-image@europe-west1" },
 				],
@@ -176,10 +186,17 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
 				await source.definition(provider, "vertex/gemini-2.5-flash-image@europe-west1" as never, ctx),
 				undefined,
 			);
-			assert.equal(
-				((await source.definition(provider, "azure/gpt-example" as never, ctx)) as { api: string }).api,
-				"anthropic-messages",
-			);
+			assert.equal(await source.definition(provider, "azure/gpt-5.5@eu" as never, ctx), undefined);
+			for (const id of ["mistral/example@eu", "legacy/example"]) {
+				assert.partialDeepStrictEqual(await source.definition(provider, id as never, ctx), {
+					api: "openai-completions",
+					baseUrl: "https://router.eu.requesty.ai/v1",
+				});
+			}
+			assert.partialDeepStrictEqual(await source.definition(provider, "azure/gpt-example" as never, ctx), {
+				api: "anthropic-messages",
+				baseUrl: "https://router.eu.requesty.ai",
+			});
 			assert.equal(
 				((await source.definition(provider, "decision:azure/gpt-example" as never, ctx)) as { api: string }).api,
 				"pi-decision",
@@ -204,8 +221,7 @@ test("worker contributes request code for the Requesty kind", async () => {
 		assert.ok(entry);
 		const provider = await entry.load();
 		assert.equal(provider.name, "Requesty");
-		assert.ok(provider.chatApis?.includes("anthropic-messages"));
-		assert.ok(provider.chatApis?.includes("openai-completions"));
+		assert.deepEqual(provider.chatApis, ["openai-completions", "anthropic-messages"]);
 		assert.ok(provider.classifierApis?.includes("pi-decision"));
 		assert.ok(provider.imageApis?.includes("pi-image"));
 	} finally {

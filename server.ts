@@ -1,13 +1,4 @@
-import {
-	type Api,
-	defineFacet,
-	invalid,
-	type Model,
-	method,
-	nul,
-	obj,
-	type PersonId,
-} from "@earendil-works/pi-roam/v1";
+import { defineFacet, invalid, type Model, method, nul, obj, type PersonId } from "@earendil-works/pi-roam/v1";
 import { flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { type ModelInfo, type ModelsRefreshedAt, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
@@ -22,18 +13,11 @@ import {
 } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
-import {
-	type CatalogModel,
-	chatOutputLimit,
-	DEFAULT_BASE_URL,
-	type DecisionCatalogModel,
-	type ImageCatalogModel,
-	isBlockedGeminiChatId,
-	isDecisionOnlyId,
-} from "./catalog.ts";
+import type { CatalogModel, DecisionCatalogModel, ImageCatalogModel } from "./catalog.ts";
 import { messages, Requesty } from "./contract.ts";
 import { requestyPlugin } from "./plugin.ts";
 import { CatalogRefresh, fetchCatalogs } from "./refresh.ts";
+import { chatOutputLimit, isChatModelId, REQUESTY_V1, resolveChatRoute } from "./routing.ts";
 import { Store, serveStore } from "./store.ts";
 
 const Offered = requestyPlugin.local("offered", {
@@ -60,17 +44,17 @@ function credential(value: unknown): { type: "api_key"; key: string } {
 		throw invalid("args", "Invalid Requesty credential");
 	return { type: "api_key", key: value.key };
 }
-function definition(model: CatalogModel): Model<Api> {
-	// Discovery can select the reference extension's OpenAI routes; only fixed Requesty
-	// endpoints are used. A model-supplied URL is never trusted with the credential.
-	const openai = model.api === "openai-completions";
+function chatDefinition(model: CatalogModel): Model<ReturnType<typeof resolveChatRoute>["api"]> {
 	return {
 		...model,
+		...resolveChatRoute(model.id, model.api),
 		maxTokens: chatOutputLimit(model.id, model.maxTokens),
 		provider: "requesty",
-		api: openai ? "openai-completions" : "anthropic-messages",
-		baseUrl: openai ? "https://router.eu.requesty.ai/v1" : "https://router.eu.requesty.ai",
-	} as Model<Api>;
+	};
+}
+
+function offersChat(model: CatalogModel): boolean {
+	return isChatModelId(model.id);
 }
 
 const decisionId = (id: string) => `decision:${id}`;
@@ -81,7 +65,7 @@ function decisionDefinition(model: DecisionCatalogModel): ModelTypeMap["classifi
 		type: "classifier",
 		api: "pi-decision",
 		provider: "requesty",
-		baseUrl: DEFAULT_BASE_URL,
+		baseUrl: REQUESTY_V1,
 		cost: { input: model.cost.input, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
 }
@@ -94,7 +78,7 @@ function imageDefinition(model: ImageCatalogModel): ModelTypeMap["image"] {
 		type: "image",
 		api: "pi-image",
 		provider: "requesty",
-		baseUrl: DEFAULT_BASE_URL,
+		baseUrl: REQUESTY_V1,
 		input: ["text"],
 		output: ["image"],
 		cost: { ...model.cost, cacheRead: 0, cacheWrite: 0 },
@@ -135,9 +119,7 @@ export default defineFacet((host, self) => {
 			rows: modelRows(
 				self,
 				self.derive([account], ([row]): ModelInfo[] =>
-					row.models
-						.filter((item) => !isDecisionOnlyId(item.id) && !isBlockedGeminiChatId(item.id))
-						.map((item) => modelInfo(definition(item))),
+					row.models.filter(offersChat).map((item) => modelInfo(chatDefinition(item))),
 				),
 			),
 			refresh: (_args, ctx) => refresh.refresh(ctx),
@@ -160,10 +142,8 @@ export default defineFacet((host, self) => {
 			definition: async (provider, model, ctx) => {
 				const store = await ctx.get(Store, {});
 				const account = await store.accounts.get(provider, ctx);
-				const chat = account?.models.find(
-					(item) => item.id === model && !isDecisionOnlyId(item.id) && !isBlockedGeminiChatId(item.id),
-				);
-				if (chat) return modelDefinition(definition(chat));
+				const chat = account?.models.find((item) => item.id === model && offersChat(item));
+				if (chat) return modelDefinition(chatDefinition(chat));
 				const decision = account?.decisions.find((item) => decisionId(item.id) === model);
 				if (decision) return modelDefinition(decisionDefinition(decision));
 				const image = account?.images.find((item) => imageId(item.id) === model);
@@ -173,7 +153,7 @@ export default defineFacet((host, self) => {
 				const store = await ctx.get(Store, {});
 				const account = await store.accounts.get(provider, ctx);
 				if (!account) return [];
-				const chatIds = new Set(account.models.map((item) => item.id));
+				const chatIds = new Set(account.models.filter(offersChat).map((item) => item.id));
 				return [
 					...account.decisions
 						.filter((item) => !chatIds.has(decisionId(item.id)))

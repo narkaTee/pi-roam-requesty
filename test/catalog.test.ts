@@ -4,10 +4,10 @@ import {
 	fetchChatModels,
 	fetchDecisionModels,
 	fetchImageModels,
-	isDecisionOnlyId,
 	projectChatModels,
 	projectImageModels,
 } from "../catalog.ts";
+import { resolveChatRoute } from "../routing.ts";
 
 const response = (data: unknown[]) => Response.json({ data });
 const row = (id: string) => ({ id, api: "chat" });
@@ -80,7 +80,7 @@ test("invalid limits and prices default safely and capability claims are conserv
 	assert.deepEqual(m!.input, ["text"]);
 });
 
-test("reference extension incompatible IDs and API overrides preserve routing", () => {
+test("chat discovery filters incompatible IDs and leaves routing to the model definition", () => {
 	const ids = [
 		"azure/gpt-5.5@west",
 		"azure/gpt-5.6-luna@eu",
@@ -101,12 +101,22 @@ test("reference extension incompatible IDs and API overrides preserve routing", 
 		result.map((m) => m.id),
 		ids.slice(6),
 	);
-	for (const m of result.slice(2, 6)) {
-		assert.equal(m!.api, "openai-completions");
-		assert.equal(m!.baseUrl, "https://router.eu.requesty.ai/v1");
+	for (const model of result) {
+		assert.equal("api" in model, false);
+		assert.equal("baseUrl" in model, false);
 	}
-	assert.equal(result[0]?.api, undefined);
-	assert.equal(result[6]?.api, undefined);
+	for (const { id } of result.slice(2, 6)) {
+		assert.deepEqual(resolveChatRoute(id), {
+			api: "openai-completions",
+			baseUrl: "https://router.eu.requesty.ai/v1",
+		});
+	}
+	for (const { id } of [...result.slice(0, 2), ...result.slice(6)]) {
+		assert.deepEqual(resolveChatRoute(id), {
+			api: "anthropic-messages",
+			baseUrl: "https://router.eu.requesty.ai",
+		});
+	}
 });
 
 test("chat excludes explicit decisions and known decision-only routes without dropping dual-use models", () => {
@@ -120,8 +130,6 @@ test("chat excludes explicit decisions and known decision-only routes without dr
 		"sference/mammoth-1",
 	];
 	const kept = ["openai/gpt-6-luna", "azure/gpt-5@eu", "azure/decision-10@eu", "other/clef", "sference/other"];
-	assert.ok(decisionOnly.every(isDecisionOnlyId));
-	assert.ok(kept.every((id) => !isDecisionOnlyId(id)));
 	const rows = [...decisionOnly.map(row), { id: "new/classifier", api: "decision" }, ...kept.map(row)];
 	assert.deepEqual(
 		projectChatModels(rows).map((m) => m.id),
