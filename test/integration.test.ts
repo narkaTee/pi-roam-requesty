@@ -16,7 +16,7 @@ import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 let root: string;
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "requesty-plugin-test-"));
-  for (const file of ["package.json", "plugin.json", "plugin.ts", "contract.ts", "catalog.js", "store.ts", "server.ts", "worker.ts", "decision.ts", "image.ts", "web.tsx", "README.md"]) await cp(new URL(`../${file}`, import.meta.url), join(root, file));
+  for (const file of ["package.json", "plugin.json", "plugin.ts", "contract.ts", "catalog.js", "store.ts", "refresh.ts", "server.ts", "worker.ts", "decision.ts", "image.ts", "web.tsx", "README.md"]) await cp(new URL(`../${file}`, import.meta.url), join(root, file));
 });
 after(async () => { await rm(root, { recursive: true, force: true }); });
 
@@ -101,7 +101,7 @@ test("worker contributes request code for the Requesty kind", async () => {
 
 // These two stand-ins exercise the kind's adoption and vault calls without claiming
 // to test Pi's real encrypted vault implementation.
-test("make adopts the person's sign-in, refreshes, and replaces the vault token", async () => {
+test("make adopts sign-in, preserves partial catalogs, and switches an active refresh to the new credential", { timeout: 5000 }, async () => {
   const { defineFacet, constant } = await import("@earendil-works/pi-roam/v1");
   const { thingInterface } = await import("@earendil-works/pi-roam/v1/server");
   const { ModelProvider } = await import("@earendil-works/pi-roam/v1/providers");
@@ -134,9 +134,17 @@ test("make adopts the person's sign-in, refreshes, and replaces the vault token"
   const originalFetch = globalThis.fetch;
   const seen = new Set<string>();
   let imageUnavailable = false;
+  let blockOldCredential = false;
+  const oldFetch = Promise.withResolvers<AbortSignal>();
   globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
-    seen.add(`${(init?.headers as Record<string, string>).Authorization} ${path}`);
+    const auth = (init?.headers as Record<string, string>).Authorization;
+    seen.add(`${auth} ${path}`);
+    if (blockOldCredential && auth === "Bearer key-one") {
+      oldFetch.resolve(init!.signal!);
+      // The discovery layer must stop waiting even if a fetch implementation ignores abort.
+      return new Promise<Response>(() => {});
+    }
     if (imageUnavailable && path === "/v1/models/image") return new Response("secret-bearing upstream body", { status: 503 });
     const data = path === "/v1/models/decision"
       ? [{ id: "azure/decision-1@francecentral", api: "decision", pricing: { input: 0.000000042, output: 0 } }]
@@ -157,9 +165,15 @@ test("make adopts the person's sign-in, refreshes, and replaces the vault token"
       imageUnavailable = true;
       await assert.rejects(ref.refreshModels!({}, ctx), /could not refresh: image/);
       imageUnavailable = false;
+      blockOldCredential = true;
+      const oldRefresh = ref.refreshModels!({}, ctx);
+      // Observe any premature failure even before joining the result below.
+      void oldRefresh.catch(() => {});
+      const oldSignal = await oldFetch.promise;
       await ref.signInAgain!({ attempt: "attempt-2" as never }, ctx);
       assert.equal(values.size, 1);
-      await ref.refreshModels!({}, ctx);
+      await Promise.all([oldRefresh, ref.refreshModels!({}, ctx)]);
+      assert.equal(oldSignal.aborted, true);
       for (const type of ["chat", "decision", "image"]) assert.ok(seen.has(`Bearer key-two /v1/models/${type}`));
     });
     const session = ids.session("requesty-agent");

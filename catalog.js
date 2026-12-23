@@ -134,7 +134,7 @@ function projectImageModels(rows, options = {}) {
  */
 function createDiscovery(options, requiredPath, project, includeManaged = false) {
   const { apiKey, fetch: fetchImpl = globalThis.fetch, now = Date.now,
-    ttlMs = CACHE_TTL_MS, timeoutMs = 10000, allowAtIds = true } = options;
+    ttlMs = CACHE_TTL_MS, timeoutMs = 10000, allowAtIds = true, signal } = options;
   if (typeof apiKey !== 'string' || !apiKey.trim()) throw new TypeError('apiKey is required');
   if (typeof fetchImpl !== 'function' || typeof now !== 'function') throw new TypeError('fetch and now must be functions');
   if (!Number.isFinite(ttlMs) || ttlMs < 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError('Invalid cache TTL or timeout');
@@ -147,24 +147,28 @@ function createDiscovery(options, requiredPath, project, includeManaged = false)
   let cache, inFlight, generation = 0;
   const copy = value => JSON.parse(JSON.stringify(value));
   async function request(path) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       // Race also bounds a custom fetch implementation that ignores abort.
-      let rejectTimeout;
-      const timedOut = new Promise((_, reject) => { rejectTimeout = () => reject(new Error('Requesty discovery timed out')); controller.signal.addEventListener('abort', rejectTimeout, { once: true }); });
+      let rejectAbort;
+      const aborted = new Promise((_, reject) => { rejectAbort = () => reject(requestSignal.reason); requestSignal.addEventListener('abort', rejectAbort, { once: true }); });
       try {
         const payload = await Promise.race([(async () => {
-          const response = await fetchImpl(base + path, { headers: { Authorization: `Bearer ${apiKey}` }, signal: controller.signal, redirect: 'error' });
+          const response = await fetchImpl(base + path, { headers: { Authorization: `Bearer ${apiKey}` }, signal: requestSignal, redirect: 'error' });
           if (!response.ok) throw new Error(`Requesty discovery HTTP ${response.status}`);
           const body = await response.json();
           if (!body || !Array.isArray(body.data)) throw new Error('Invalid Requesty model response');
           return body.data;
-        })(), timedOut]);
+        })(), aborted]);
+        requestSignal.throwIfAborted();
         return payload;
-      } finally { controller.signal.removeEventListener('abort', rejectTimeout); }
+      } finally { requestSignal.removeEventListener('abort', rejectAbort); }
     } catch (err) {
       // Never expose network exception text, URLs, response bodies, or headers: they may contain secrets.
+      if (signal?.aborted) throw new Error('Requesty discovery was cancelled');
       if (controller.signal.aborted) throw new Error('Requesty discovery timed out');
       if (/^Requesty discovery HTTP \d+$/.test(err?.message || '')) throw err;
       throw new Error('Requesty discovery failed or returned an invalid response');
@@ -183,6 +187,7 @@ function createDiscovery(options, requiredPath, project, includeManaged = false)
   }
   return {
     async get({ force = false } = {}) {
+      if (signal?.aborted) throw new Error('Requesty discovery was cancelled');
       const age = cache ? now() - cache.timestamp : -1;
       if (!force && cache && age >= 0 && age < ttlMs) return copy({ models: cache.models, source: 'cache' });
       if (!inFlight) {

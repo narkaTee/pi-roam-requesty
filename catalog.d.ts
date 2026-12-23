@@ -15,7 +15,7 @@ export type ImageCatalogModel = {
   /** USD per million tokens. imageOutput is per-token (pi-ai semantics), omitted when Requesty reports no output_image price. */
   cost: { input: number; output: number; imageOutput?: number };
 };
-export type CatalogOptions = { apiKey: string; baseUrl?: string; fetch?: typeof fetch; now?: () => number; ttlMs?: number; timeoutMs?: number; allowAtIds?: boolean };
+export type CatalogOptions = { apiKey: string; signal?: AbortSignal; baseUrl?: string; fetch?: typeof fetch; now?: () => number; ttlMs?: number; timeoutMs?: number; allowAtIds?: boolean };
 export type Catalog<Model> = {
   get(options?: { force?: boolean }): Promise<{ models: Model[]; source: "network" | "cache" | "stale"; warning?: string }>;
   clear(): void;

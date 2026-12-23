@@ -1,17 +1,20 @@
-import { defineFacet, invalid, obj, type Api, type Context, type Model, type PersonId, reportError } from "@earendil-works/pi-roam/v1";
+import { defineFacet, invalid, method, nul, obj, type Api, type Model, type PersonId } from "@earendil-works/pi-roam/v1";
 import { flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import { CredentialFlows, saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
-import { CheckSchedule, ModelDefinitions, ModelRows, modelRows, modelInfo, modelDefinition, typedModelInfo } from "@earendil-works/pi-roam/v1/server/providers";
+import { ModelDefinitions, ModelRows, modelRows, modelInfo, modelDefinition, typedModelInfo } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DEFAULT_PROMPT_CACHE, ProviderId, type ModelInfo, type ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
-import { createCatalog, createDecisionCatalog, createImageCatalog, isDecisionOnlyId, isBlockedGeminiChatId, chatOutputLimit, CACHE_TTL_MS, DEFAULT_BASE_URL, type CatalogModel, type DecisionCatalogModel, type ImageCatalogModel } from "./catalog.js";
+import { isDecisionOnlyId, isBlockedGeminiChatId, chatOutputLimit, DEFAULT_BASE_URL, type CatalogModel, type DecisionCatalogModel, type ImageCatalogModel } from "./catalog.js";
 import { Requesty, messages } from "./contract.ts";
 import { Store, serveStore } from "./store.ts";
 import { requestyPlugin } from "./plugin.ts";
+import { CatalogRefresh, fetchCatalogs } from "./refresh.ts";
 
-const Offered = requestyPlugin.local("offered", { version: 1, params: { provider: ProviderId }, members: { rows: ModelRows } });
+const Offered = requestyPlugin.local("offered", {
+  version: 2, params: { provider: ProviderId }, members: { rows: ModelRows, refresh: method(obj({}), nul()) },
+});
 
 const flow = flowOf(Requesty);
 function person(by: {kind: string; person?: PersonId}): PersonId {
@@ -49,8 +52,28 @@ function imageDefinition(model: ImageCatalogModel): ModelTypeMap["image"] {
 export default defineFacet((host, self) => {
   serveStore(host);
   host.serve(Offered, ({ provider }, self) => {
-    const account = self.get(Store, {}).accounts.at(provider);
-    return { rows: modelRows(self, self.derive([account], ([row]): ModelInfo[] => (row.models as CatalogModel[]).filter(item => !isDecisionOnlyId(item.id) && !isBlockedGeminiChatId(item.id)).map(item => modelInfo(definition(item)))) ) };
+    const store = self.get(Store, {});
+    const secrets = self.get(Secrets, {});
+    const refresh = new CatalogRefresh({
+      read: ctx => store.accounts.get(provider, ctx),
+      fetch: (token, ctx) => withSecret(secrets, { thing: provider, token }, bytes => {
+        const key = credential(JSON.parse(new TextDecoder().decode(bytes))).key;
+        return fetchCatalogs(key, ctx.abortSignal);
+      }, ctx),
+      save: async (token, catalogs, ctx) => {
+        await store.catalog({ provider, token, ...catalogs, refreshedAt: Date.now() }, ctx);
+      },
+    });
+    self.open(async ctx => {
+      if (ctx.abortSignal) refresh.endsWith(ctx.abortSignal);
+    }, () => {});
+    const account = store.accounts.at(provider);
+    self.on(account, ({ value }) => refresh.follow(value));
+    self.onLive(ctx => refresh.run(ctx));
+    return {
+      rows: modelRows(self, self.derive([account], ([row]): ModelInfo[] => row.models.filter(item => !isDecisionOnlyId(item.id) && !isBlockedGeminiChatId(item.id)).map(item => modelInfo(definition(item))))),
+      refresh: (_args, ctx) => refresh.refresh(ctx),
+    };
   });
   self.contribute(CredentialFlows, [{
     flow, methods: [{ method: "api_key", label: messages.message("apiKey") }], failures: "own",
@@ -92,62 +115,10 @@ export default defineFacet((host, self) => {
       const store = self.get(Store, {});
       const accounts = store.accounts.at(provider);
       const secrets = self.get(Secrets, {});
-      const schedule = new CheckSchedule();
-      let running: Promise<void> | undefined;
-      const refresh = (ctx: Context): Promise<void> => {
-        if (running) return running;
-        const current = (async () => {
-          const account = await store.accounts.get(provider, ctx);
-          if (!account?.token) throw invalid("args", "Requesty requires sign-in");
-          const [chat, decision, image] = await withSecret(secrets, { thing, token: account.token }, bytes => {
-            const key = credential(JSON.parse(new TextDecoder().decode(bytes))).key;
-            return Promise.allSettled([
-              createCatalog({ apiKey: key }).get({ force: true }),
-              createDecisionCatalog({ apiKey: key }).get({ force: true }),
-              createImageCatalog({ apiKey: key }).get({ force: true }),
-            ]);
-          }, ctx);
-          const models = chat.status === "fulfilled" && !chat.value.warning ? chat.value.models : undefined;
-          const decisions = decision.status === "fulfilled" && !decision.value.warning ? decision.value.models : undefined;
-          const images = image.status === "fulfilled" && !image.value.warning ? image.value.models : undefined;
-          ctx.abortSignal?.throwIfAborted();
-          if (models !== undefined || decisions !== undefined || images !== undefined) {
-            await store.catalog({
-              provider, token: account.token, refreshedAt: Date.now(),
-              ...(models !== undefined ? { models } : {}),
-              ...(decisions !== undefined ? { decisions } : {}),
-              ...(images !== undefined ? { images } : {}),
-            }, ctx);
-          }
-          const failed = [models === undefined && "chat", decisions === undefined && "decision", images === undefined && "image"].filter(Boolean);
-          if (failed.length) {
-            throw new Error(`Requesty could not refresh: ${failed.join(", ")}; previous entries for those catalogs were kept`);
-          }
-        })();
-        running = current;
-        void current.finally(() => { if (running === current) running = undefined; }).catch(() => {});
-        return current;
-      };
-      const due = (account: { token: string; refreshedAt: number; decisionsRefreshedAt: number; imagesRefreshedAt: number } | undefined) => {
-        const refreshedAt = account ? Math.min(account.refreshedAt, account.decisionsRefreshedAt, account.imagesRefreshedAt) : 0;
-        schedule.dueAt(!account?.token ? Number.POSITIVE_INFINITY : refreshedAt ? refreshedAt + CACHE_TTL_MS : 0);
-      };
-      self.on(accounts, ({ value }) => due(value));
-      self.onLive(async ctx => {
-        due(await store.accounts.get(provider, ctx));
-        await schedule.run(async context => {
-          try { await refresh(context); due(await store.accounts.get(provider, context)); }
-          catch (_error) {
-            // Do not log a provider response, credential, or URL. Keep the previous list and retry later.
-            reportError("Requesty model refresh failed; will retry", "Requesty catalog unavailable", context);
-            schedule.dueIn(15 * 60 * 1000);
-          }
-        }, ctx);
-      });
-      const rows = self.get(Offered, { provider }).rows;
+      const offered = self.get(Offered, { provider });
       return {
         info: self.derive([accounts], ([account]) => ({ providerType: "requesty" as never, providerName: "Requesty", method: "api_key" as const, status: account.token ? "signedIn" as const : "signInAgain" as const, catalog: { kind: "listed" as const } })),
-        models: self.list("models", rows).value,
+        models: self.list("models", offered.rows).value,
         modelsRefreshedAt: self.derive([accounts], ([account]): ModelsRefreshedAt => account.refreshedAt ? { kind: "refreshed", at: account.refreshedAt as never } : { kind: "never" }),
         promptCache: self.derive([accounts], ([account]) => account.promptCache),
         authorize: async (_args, ctx) => {
@@ -164,7 +135,7 @@ export default defineFacet((host, self) => {
           if (previous) await (await ctx.get(Secrets, {})).remove({ thing, token: previous }, ctx);
           return null;
         },
-        refreshModels: async (_args, ctx) => { await refresh(ctx); due(await store.accounts.get(provider, ctx)); return null; },
+        refreshModels: (_args, ctx) => offered.refresh({}, ctx),
         setPromptCache: async (change, ctx) => {
           const account = await store.accounts.get(provider, ctx);
           return store.cache({ provider, promptCache: { ...(account?.promptCache ?? DEFAULT_PROMPT_CACHE), ...change } }, ctx);
