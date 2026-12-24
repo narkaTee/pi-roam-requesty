@@ -2,10 +2,6 @@
 
 A native Pi Roam model-provider plugin for Requesty. It defaults to the EU router and discovers the models available to the signed-in account. This is not a Pi CLI extension.
 
-## Status
-
-Tests cover catalog discovery, facet builds, credential replacement with Auth and Secrets stand-ins, and mocked chat and classifier requests. Live tests on this Pi Roam also exercised both chat APIs and all five decision models available to the test account. Editable per-provider or per-model API and endpoint overrides are not yet available.
-
 ## Install and set up
 
 On the machine running Pi Roam, install the plugin from GitHub:
