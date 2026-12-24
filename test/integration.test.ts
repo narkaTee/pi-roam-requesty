@@ -3,14 +3,35 @@ import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
+import {
+	arr,
+	bool,
+	BACKGROUND_CONTEXT as context,
+	createHost,
+	defineFacet,
+	type Facet,
+	method,
+	nul,
+	num,
+	obj,
+	oneOf,
+	openStore,
+	opt,
+	type PiRoamPrincipal,
+	Server,
+	sqliteBackend,
+	str,
+} from "@earendil-works/pi-roam/v1";
+import { PromptCache, ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { callerKey, openNodeSqliteDatabase } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { ids, pluginFacet, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { projectChatModels } from "../catalog.ts";
 import { Requesty } from "../contract.ts";
-import { Accounts, Store } from "../store.ts";
+import { requestyPlugin } from "../plugin.ts";
+import { Accounts, DecisionRow, ImageRow, Store, serveStore } from "../store.ts";
 
 // The test's Pi package lives under the project. Copy only the plugin out of that
 // dependency tree: Pi's build treats its own contracts as host files, not plugin files.
@@ -50,7 +71,7 @@ const storeTestVault = {
 			get: unusedSecret,
 			replace: unusedSecret,
 			remove: unusedSecret,
-			keepOnly: unusedSecret,
+			keepOnly: async () => null,
 			seal: unusedSecret,
 			unseal: unusedSecret,
 			stageRecoveryKey: unusedSecret,
@@ -64,19 +85,16 @@ test("server and worker facets build with Pi's production builder", async () => 
 	assert.ok((await pluginFacet(root, "worker", context)).facet);
 });
 
-test("store persists catalog routing fields and refuses stale sign-in refresh", async () => {
+test("store persists chat metadata and refuses stale sign-in refresh", async () => {
 	const tested = await testPlugin(root, { kind: "server", stubs: [storeTestVault] }, context);
 	try {
 		const store = await tested.host.get(Store, {}, context);
 		const provider = ids.thing("requesty-test", Requesty);
 		await store.select({ provider, token: "first" }, context);
-		const [model] = projectChatModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
-		assert.ok(model);
-		const models = [{ ...model, api: "openai-completions" as const, baseUrl: "https://router.eu.requesty.ai/v1" }];
+		const models = projectChatModels([{ id: "mistral/test", context_window: 100, max_output_tokens: 10 }]);
 		await store.catalog({ provider, token: "first", models, refreshedAt: 123 }, context);
 		const account = await store.accounts.get(provider, context);
-		assert.equal(account?.models[0]?.api, "openai-completions");
-		assert.equal(account?.models[0]?.baseUrl, "https://router.eu.requesty.ai/v1");
+		assert.deepEqual(account?.models, models);
 		await store.select({ provider, token: "second" }, context);
 		await assert.rejects(store.catalog({ provider, token: "first", models, refreshedAt: 456 }, context));
 		const replaced = await store.accounts.get(provider, context);
@@ -88,14 +106,20 @@ test("store persists catalog routing fields and refuses stale sign-in refresh", 
 });
 
 test("migrates v1 and v2 accounts without losing sign-in, existing catalogs, or preferences", () => {
+	const models = projectChatModels([{ id: "mistral/example" }]);
 	const old = {
 		token: "opaque-token",
-		models: projectChatModels([{ id: "anthropic/example" }]),
+		models: models.map((model) => ({
+			...model,
+			api: "openai-completions",
+			baseUrl: "https://router.eu.requesty.ai/v1",
+		})),
 		refreshedAt: 100,
 		promptCache: { retention: "short" as const, warm: false },
 	};
 	assert.deepEqual(Accounts.migrate(old, 1, context), {
 		...old,
+		models,
 		decisions: [],
 		decisionsRefreshedAt: 0,
 		images: [],
@@ -108,7 +132,132 @@ test("migrates v1 and v2 accounts without losing sign-in, existing catalogs, or 
 		],
 		decisionsRefreshedAt: 200,
 	};
-	assert.deepEqual(Accounts.migrate(v2, 2, context), { ...v2, images: [], imagesRefreshedAt: 0 });
+	assert.deepEqual(Accounts.migrate(v2, 2, context), { ...v2, models, images: [], imagesRefreshedAt: 0 });
+});
+
+test("reopens a v3 cache without legacy routing fields or loss of account data", async () => {
+	const v3Schema = obj({
+		token: str(),
+		models: arr(
+			obj({
+				id: str(),
+				name: str(),
+				reasoning: bool(),
+				api: opt(oneOf("openai-completions")),
+				baseUrl: opt(str()),
+				input: arr(oneOf("text", "image")),
+				cost: obj({ input: num(), output: num(), cacheRead: num(), cacheWrite: num() }),
+				contextWindow: num(),
+				maxTokens: num(),
+			}),
+		),
+		refreshedAt: num(),
+		promptCache: PromptCache,
+		decisions: arr(DecisionRow),
+		decisionsRefreshedAt: num(),
+		images: arr(ImageRow),
+		imagesRefreshedAt: num(),
+	});
+	const models = projectChatModels([{ id: "mistral/example@eu" }, { id: "anthropic/example" }]);
+	const [mistral, anthropic] = models;
+	assert.ok(mistral && anthropic);
+	const account = {
+		token: "opaque-token",
+		models,
+		refreshedAt: 100,
+		promptCache: { retention: "long" as const, warm: false },
+		decisions: [
+			{
+				id: "classifier/example",
+				name: "Classifier",
+				input: ["text" as const],
+				cost: { input: 1 },
+				contextWindow: 100,
+			},
+		],
+		decisionsRefreshedAt: 200,
+		images: [{ id: "image/example", name: "Image", cost: { input: 1, output: 2, imageOutput: 3 } }],
+		imagesRefreshedAt: 300,
+	};
+	const oldDocument = requestyPlugin.document("accounts", {
+		schema: v3Schema,
+		version: 3,
+		keyed: true,
+		persist: true,
+		initial: () => ({
+			...account,
+			token: "",
+			models: [
+				{ ...mistral, api: "openai-completions" as const, baseUrl: "https://router.eu.requesty.ai/v1" },
+				anthropic,
+			],
+		}),
+		checkpointWhen: () => true,
+	});
+	const oldStore = requestyPlugin.local("store", {
+		version: 4,
+		params: {},
+		members: { seed: method(obj({ provider: ProviderId }), nul()) },
+	});
+	const oldFacet = defineFacet((host) => {
+		host.serve(oldStore, (_params, self) => {
+			const accounts = self.document(oldDocument);
+			return {
+				seed: async ({ provider }, ctx) => {
+					await accounts.change(
+						provider,
+						(draft) => {
+							draft.token = account.token;
+						},
+						ctx,
+					);
+					return null;
+				},
+			};
+		});
+	});
+	const provider = ids.thing("requesty-migration", Requesty);
+	const at = join(root, "migration.sqlite");
+	const open = async (facet: Facet<PiRoamPrincipal>) => {
+		const db = await openStore(sqliteBackend(await openNodeSqliteDatabase(at)), context);
+		const host = createHost<PiRoamPrincipal>({
+			address: Server(),
+			principal: { kind: "server" },
+			principalKey: callerKey,
+			store: db,
+			onError: (error) => assert.fail(error.kind),
+		});
+		const close = async () => {
+			try {
+				await host.close(context);
+			} finally {
+				await db.close(context);
+			}
+		};
+		try {
+			assert.deepEqual(
+				(await host.load([storeTestVault, { name: requestyPlugin.name, facet }], context)).failed,
+				[],
+			);
+			return { host, close };
+		} catch (error) {
+			await close();
+			throw error;
+		}
+	};
+	const oldHost = await open(oldFacet);
+	try {
+		await (await oldHost.host.get(oldStore, {}, context)).seed({ provider }, context);
+	} finally {
+		await oldHost.close();
+	}
+	const currentHost = await open(defineFacet(serveStore));
+	try {
+		const store = await currentHost.host.get(Store, {}, context);
+		assert.deepEqual(await store.accounts.get(provider, context), account);
+	} finally {
+		await currentHost.close();
+	}
 });
 
 test("keeps dual-use chat, image, and classifier definitions distinct and hides legacy decision-only chat rows", async () => {
@@ -125,12 +274,6 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
 				token: "test-token",
 				models: [
 					...models,
-					{
-						...models[0]!,
-						id: "legacy/example",
-						api: "openai-completions",
-						baseUrl: "https://example.invalid/v1",
-					},
 					{ ...models[0]!, id: "azure/gpt-5.5@eu" },
 					{ ...models[0]!, id: "azure/decision-1@francecentral" },
 					{ ...models[0]!, id: "vertex/gemini-2.5-flash-image@europe-west1" },
@@ -187,12 +330,10 @@ test("keeps dual-use chat, image, and classifier definitions distinct and hides 
 				undefined,
 			);
 			assert.equal(await source.definition(provider, "azure/gpt-5.5@eu" as never, ctx), undefined);
-			for (const id of ["mistral/example@eu", "legacy/example"]) {
-				assert.partialDeepStrictEqual(await source.definition(provider, id as never, ctx), {
-					api: "openai-completions",
-					baseUrl: "https://router.eu.requesty.ai/v1",
-				});
-			}
+			assert.partialDeepStrictEqual(await source.definition(provider, "mistral/example@eu" as never, ctx), {
+				api: "openai-completions",
+				baseUrl: "https://router.eu.requesty.ai/v1",
+			});
 			assert.partialDeepStrictEqual(await source.definition(provider, "azure/gpt-example" as never, ctx), {
 				api: "anthropic-messages",
 				baseUrl: "https://router.eu.requesty.ai",

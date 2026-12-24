@@ -4,11 +4,9 @@ export const REQUESTY_V1 = `${REQUESTY_ORIGIN}/v1`;
 const OPENAI_ROUTE = { api: "openai-completions", baseUrl: REQUESTY_V1 } as const;
 const ANTHROPIC_ROUTE = { api: "anthropic-messages", baseUrl: REQUESTY_ORIGIN } as const;
 
-/** Bind the credential to a fixed EU endpoint. Only the legacy API flag, never a stored URL, can affect routing. */
-export function resolveChatRoute(id: string, legacyApi?: "openai-completions") {
-	return legacyApi === "openai-completions" || /^(?:mistral\/|bedrock\/kimi-|bedrock\/minimax-|nebius\/)/.test(id)
-		? OPENAI_ROUTE
-		: ANTHROPIC_ROUTE;
+/** Resolve the wire API and fixed EU endpoint from the Requesty model ID. */
+export function resolveChatRoute(id: string) {
+	return /^(?:mistral\/|bedrock\/kimi-|bedrock\/minimax-|nebius\/)/.test(id) ? OPENAI_ROUTE : ANTHROPIC_ROUTE;
 }
 
 export function validRoutingId(id: unknown, allowSpaces = false): id is string {

@@ -47,7 +47,7 @@ function credential(value: unknown): { type: "api_key"; key: string } {
 function chatDefinition(model: CatalogModel): Model<ReturnType<typeof resolveChatRoute>["api"]> {
 	return {
 		...model,
-		...resolveChatRoute(model.id, model.api),
+		...resolveChatRoute(model.id),
 		maxTokens: chatOutputLimit(model.id, model.maxTokens),
 		provider: "requesty",
 	};

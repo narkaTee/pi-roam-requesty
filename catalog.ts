@@ -4,9 +4,6 @@ export type CatalogModel = {
 	id: string;
 	name: string;
 	reasoning: boolean;
-	/** Legacy persisted fields. Discovery no longer writes them. */
-	api?: "openai-completions";
-	baseUrl?: string;
 	input: ("text" | "image")[];
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	contextWindow: number;

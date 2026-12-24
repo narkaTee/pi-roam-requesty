@@ -22,8 +22,6 @@ export const CatalogRow = obj({
 	id: str(),
 	name: str(),
 	reasoning: bool(),
-	api: opt(oneOf("openai-completions")),
-	baseUrl: opt(str()),
 	input: arr(oneOf("text", "image")),
 	cost: obj({ input: num(), output: num(), cacheRead: num(), cacheWrite: num() }),
 	contextWindow: num(),
@@ -43,12 +41,13 @@ export const ImageRow = obj({
 });
 const accountFields = { token: str(), models: arr(CatalogRow), refreshedAt: num(), promptCache: PromptCache };
 const decisionFields = { decisions: arr(DecisionRow), decisionsRefreshedAt: num() };
-const AccountV1 = obj(accountFields);
-const AccountV2 = obj({ ...accountFields, ...decisionFields });
 export const Account = obj({ ...accountFields, ...decisionFields, images: arr(ImageRow), imagesRefreshedAt: num() });
+type LegacyAccount = Omit<Static<typeof Account>, "models"> & {
+	models: (Static<typeof CatalogRow> & { api?: string; baseUrl?: string })[];
+};
 export const Accounts = requestyPlugin.document("accounts", {
 	schema: Account,
-	version: 3,
+	version: 4,
 	keyed: true,
 	persist: true,
 	initial: () => ({
@@ -62,21 +61,19 @@ export const Accounts = requestyPlugin.document("accounts", {
 		imagesRefreshedAt: 0,
 	}),
 	migrate: (old, from) => {
-		if (from === 1)
-			return {
-				...(old as unknown as Static<typeof AccountV1>),
-				decisions: [],
-				decisionsRefreshedAt: 0,
-				images: [],
-				imagesRefreshedAt: 0,
-			};
-		if (from === 2) return { ...(old as unknown as Static<typeof AccountV2>), images: [], imagesRefreshedAt: 0 };
-		throw new Error("Unsupported Requesty account version");
+		if (from !== 1 && from !== 2 && from !== 3) throw new Error("Unsupported Requesty account version");
+		const account = old as unknown as LegacyAccount;
+		return {
+			...account,
+			models: account.models.map(({ api: _api, baseUrl: _baseUrl, ...model }) => model),
+			...(from === 1 ? { decisions: [], decisionsRefreshedAt: 0 } : {}),
+			...(from < 3 ? { images: [], imagesRefreshedAt: 0 } : {}),
+		};
 	},
 	checkpointWhen: () => true,
 });
 export const Store = requestyPlugin.local("store", {
-	version: 4,
+	version: 5,
 	params: {},
 	members: {
 		accounts: keyed(Account),
