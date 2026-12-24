@@ -1,6 +1,6 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-	"name": "narka.requesty",
+	"name": "narkatee.requesty",
 	"version": "0.1.0",
 	"title": "Requesty",
 	"description": "A Requesty model provider for Pi Roam.",
